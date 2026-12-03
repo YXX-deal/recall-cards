@@ -7,7 +7,10 @@ import { pathToFileURL } from 'node:url';
 
 export const ROOT = process.env.RECALL_CARDS_HOME || path.join(os.homedir(), '.recall-cards');
 export const CARDS_DIR = path.join(ROOT, 'cards');
+export const FOLDERS_FILE = path.join(ROOT, 'folders.json');
 const INDEX_FILE = path.join(ROOT, 'index.json');
+// 未归类是保留桶，不是真实文件夹：不写 folders.json、不自动出现在文件夹树里（仅在有卡片时显示）
+export const UNFILED = '未归类';
 
 export const today = () => {
   const d = new Date();
@@ -36,17 +39,21 @@ export function plain(s) {
     .trim();
 }
 
-// 文件夹（课程级容器，支持多级路径，用 / 分隔）：规范化每段、去空段，缺省归入"默认"
+// 文件夹（课程级容器，支持多级路径，用 / 分隔）：规范化每段、去空段，缺省归入"未归类"
 export function normalizeFolder(s) {
   const parts = String(s ?? '').split('/').map(x => x.trim()).filter(Boolean);
-  return parts.length ? parts.join('/') : '默认';
+  if (!parts.length) return UNFILED;
+  const p = parts.join('/');
+  return p === '默认' ? UNFILED : p;
 }
 export function folderOf(meta) {
   return normalizeFolder(meta.folder);
 }
-// 祖先路径（含自身），如 a/b/c → [a, a/b, a/b/c]
+// 祖先路径（含自身），如 a/b/c → [a, a/b, a/b/c]；未归类不是真实文件夹，无祖先
 export function folderAncestors(p) {
-  const parts = normalizeFolder(p).split('/');
+  const n = normalizeFolder(p);
+  if (n === UNFILED) return [];
+  const parts = n.split('/');
   const out = [];
   for (let i = 1; i <= parts.length; i++) out.push(parts.slice(0, i).join('/'));
   return out;
@@ -58,8 +65,23 @@ export function isUnder(folder, prefix) {
   return f === p || f.startsWith(p + '/');
 }
 export function folderParent(p) {
-  const parts = normalizeFolder(p).split('/');
-  return parts.length > 1 ? parts.slice(0, -1).join('/') : '默认';
+  const n = normalizeFolder(p);
+  if (n === UNFILED) return UNFILED;
+  const parts = n.split('/');
+  return parts.length > 1 ? parts.slice(0, -1).join('/') : UNFILED;
+}
+// 已存在的文件夹：显式注册的 + 卡片实际使用过的（不包含"未归类"）
+export function knownFolders() {
+  const set = new Set();
+  try {
+    const j = JSON.parse(fs.readFileSync(FOLDERS_FILE, 'utf8'));
+    for (const f of j.folders || []) {
+      const n = normalizeFolder(f);
+      if (n !== UNFILED) set.add(n);
+    }
+  } catch {}
+  for (const c of loadCards()) for (const a of folderAncestors(folderOf(c.meta))) set.add(a);
+  return set;
 }
 // 大类：优先显式 category，否则回退到二级 tag / 一级 tag
 export function categoryOf(meta) {
@@ -429,14 +451,20 @@ function runCLI() {
     }
     case 'confirm': {
       const id = args[0];
-      if (!id) fail('用法: confirm <id>（草稿确认入库）');
+      if (!id) fail('用法: confirm <id> [--folder "已有文件夹"]（草稿确认入库）');
       const c = findCard(id);
       if (!c) fail(`找不到卡片 ${id}`);
+      const folderArg = flag('folder', null);
+      if (folderArg !== null) {
+        const fp = normalizeFolder(folderArg);
+        if (fp !== UNFILED && !knownFolders().has(fp)) fail(`文件夹「${fp}」不存在；请先在管理台新建，或改用已有的文件夹`);
+        c.meta.folder = fp;
+      }
       c.meta.status = 'active';
       c.meta.review = { ...(c.meta.review || {}), due: today() };
       fs.writeFileSync(c.abs, serializeMeta(c.meta) + c.body);
       buildIndex();
-      out({ ok: true, id, status: 'active', due: today() });
+      out({ ok: true, id, status: 'active', folder: folderOf(c.meta), due: today() });
       break;
     }
     case 'link': {
@@ -470,7 +498,7 @@ function runCLI() {
       const catCount = {};
       for (const c of cards) catCount[c.category] = (catCount[c.category] || 0) + 1;
       const folderCount = {};
-      for (const c of cards) folderCount[c.folder || '默认'] = (folderCount[c.folder || '默认'] || 0) + 1;
+      for (const c of cards) folderCount[c.folder || UNFILED] = (folderCount[c.folder || UNFILED] || 0) + 1;
       const edgeSet = new Set();
       for (const c of cards) for (const l of c.links) edgeSet.add([c.id, l].sort().join('|'));
       out({
@@ -495,7 +523,7 @@ function runCLI() {
   search --q "关键词" [--limit 8]   关键词加权检索（语义关联仍需 AI 判断）
   due [--all]                      列出到期（或全部）卡片
   record <id> --result good|hard|forgot|skip   记录复习结果并调度下次复习
-  confirm <id>                     草稿确认入库（开始进入复习调度）
+  confirm <id> [--folder "已有文件夹"]  草稿确认入库（文件夹由用户指定，只能用已有文件夹）
   link <idA> <idB>                 双向建立关联
   graph [--out 路径]                生成自包含知识图谱 HTML
   stats                            统计概览
