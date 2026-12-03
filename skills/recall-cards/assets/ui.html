@@ -222,11 +222,13 @@
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let CARDS = [], FOLDERS = [], TODAY = '', TAB = 'cards', FOLDER = '';
+let UNFILED_COUNT = 0, VIEW_DETAIL = null, VER = '';
+const UNFILED = '未归类';
 const EXPANDED = new Set(), SELECTED = new Set();
 const FILTER = { q: '', cat: '', status: '', sort: 'due' };
 let quiz = null, curveUid = 0;
 const byId = id => CARDS.find(c => c.id === id);
-const folderOf = c => (c.folder && String(c.folder).trim()) || '默认';
+const folderOf = c => (c.folder && String(c.folder).trim()) || UNFILED;
 const isUnder = (f, p) => !p || f === p || f.startsWith(p + '/');
 const isDue = c => c.status !== 'draft' && (!c.review?.due || c.review.due <= TODAY);
 const scopedCards = () => CARDS.filter(c => isUnder(folderOf(c), FOLDER));
@@ -256,10 +258,12 @@ function toast(msg, actionLabel, actionFn) {
 async function load() {
   const s = await api('GET', '/api/state');
   CARDS = s.cards; TODAY = s.today; $('#root').textContent = s.root;
-  FOLDERS = (await api('GET', '/api/folders')).folders;
+  const f = await api('GET', '/api/folders');
+  FOLDERS = f.folders; UNFILED_COUNT = f.unfiled || 0;
   const d = CARDS.filter(c => c.status === 'draft').length;
   const b = $('#draftbadge'); b.style.display = d ? 'inline-block' : 'none'; b.textContent = d;
-  if (FOLDER && !FOLDERS.some(f => f.path === FOLDER)) FOLDER = '';
+  if (FOLDER && FOLDER !== UNFILED && !FOLDERS.some(f => f.path === FOLDER)) FOLDER = '';
+  if (FOLDER === UNFILED && !UNFILED_COUNT) FOLDER = '';
   for (const id of [...SELECTED]) if (!byId(id)) SELECTED.delete(id);
   renderSidebar();
 }
@@ -282,7 +286,7 @@ function treeNodeHTML(node) {
   const sel = FOLDER === node.path;
   const ancestor = !sel && isUnder(FOLDER, node.path);
   const pad = 6 + (node.depth - 1) * 15;
-  const del = node.path === '默认' ? '' : `<button data-fdel="${esc(node.path)}" title="删除文件夹">🗑</button>`;
+  const del = node.path === UNFILED ? '' : `<button data-fdel="${esc(node.path)}" title="删除文件夹">🗑</button>`;
   return `<div class="tnode ${sel?'on':''} ${ancestor?'ancestor':''}" data-select="${esc(node.path)}" style="padding-left:${pad}px">
       <span class="caret ${hasKids?'':'leaf'} ${open?'open':''}" data-caret="${esc(node.path)}">▶</span>
       <span class="fic">${hasKids&&open?'📂':'📁'}</span>
@@ -293,9 +297,12 @@ function treeNodeHTML(node) {
 }
 function renderSidebar() {
   const roots = buildTree();
+  const unfiledOn = FOLDER === UNFILED;
   $('#sidebar').innerHTML = `
     <div class="sb-head"><span>文件夹</span><button class="iconbtn" id="sb-new" title="新建文件夹（支持 父/子 多级）">＋</button></div>
     <div class="sb-all ${!FOLDER?'on':''}" data-select="">🗂️ 全部卡片<span class="n">${CARDS.length}</span></div>
+    ${(UNFILED_COUNT || unfiledOn) ? `<div class="tnode ${unfiledOn?'on':''}" data-select="${UNFILED}" style="padding-left:6px" title="还没指定文件夹的卡片">
+      <span class="caret leaf"></span><span class="fic">📥</span><span class="tname">未归类</span><span class="n">${UNFILED_COUNT}</span></div>` : ''}
     <div class="tree">${roots.map(treeNodeHTML).join('')}</div>`;
   $('#sb-new').addEventListener('click', () => openFolderModal('create', ''));
   $('#sidebar').querySelectorAll('[data-select]').forEach(el => el.addEventListener('click', e => {
@@ -315,7 +322,7 @@ function renderSidebar() {
 }
 function selectFolder(path) {
   FOLDER = path; SELECTED.clear(); FILTER.cat = '';
-  if (path) { const parts = path.split('/'); for (let i=1;i<=parts.length;i++) EXPANDED.add(parts.slice(0,i).join('/')); }
+  if (path && path !== UNFILED) { const parts = path.split('/'); for (let i=1;i<=parts.length;i++) EXPANDED.add(parts.slice(0,i).join('/')); }
   renderSidebar(); closeDrawer(); RENDER[TAB]();
 }
 function crumbHTML() {
@@ -342,10 +349,10 @@ function openFolderModal(mode, path) {
   $('#modalbox').className = 'box narrow';
   $('#modalbox').innerHTML = `<h3 style="margin:0 0 6px">${isRename?'重命名 / 移动文件夹':'新建文件夹'}</h3>
     <label>${isRename?'新路径（修改即重命名；改成别的父级即移动整棵子树）':'文件夹路径（用 / 分隔多级，如 计算机网络/数据链路层/STP）'}</label>
-    <input id="fm-path" value="${esc(path)}" placeholder="如 华为安全认证/单包攻击">
+    <input id="fm-path" value="${esc(path)}" placeholder="如 计算机网络/数据链路层">
     ${isRename
       ? `<div class="hint">当前「${esc(path)}」下有 ${node?node.total:0} 张卡片，会随路径一起移动。</div>`
-      : `<div class="hint">可一次创建多级路径，父级会自动补全。${FOLDER?`<button type="button" class="btn ghost sm" id="fm-fill" style="margin-left:6px">填入当前文件夹「${esc(FOLDER)}」作为父级</button>`:''}</div>`}
+      : `<div class="hint">可一次创建多级路径，上级路径会一并建立（只在你点「创建」时发生）。${FOLDER && FOLDER !== UNFILED ? `<button type="button" class="btn ghost sm" id="fm-fill" style="margin-left:6px">填入当前文件夹「${esc(FOLDER)}」作为父级</button>`:''}</div>`}
     <div class="acts"><button class="btn ghost" id="fm-cancel">取消</button><button class="btn" id="fm-ok">${isRename?'保存':'创建'}</button></div>`;
   $('#modal').style.display = 'flex';
   $('#fm-path').focus();
@@ -369,11 +376,11 @@ function openFolderModal(mode, path) {
 }
 async function deleteFolder(path) {
   const node = FOLDERS.find(f => f.path === path);
-  const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '默认';
+  const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : UNFILED;
   if (!confirm(`删除文件夹「${path}」？\n其中 ${node?node.total:0} 张卡片将移到上级「${parent}」，卡片本身不会丢失。`)) return;
   try {
     const r = await api('POST', '/api/folder/delete', { path });
-    if (isUnder(FOLDER, path)) FOLDER = r.movedTo === '默认' ? '' : r.movedTo;
+    if (isUnder(FOLDER, path)) FOLDER = r.movedTo === UNFILED ? UNFILED : r.movedTo;
     toast(`文件夹已删除，${r.moved} 张卡片移到「${r.movedTo}」`);
     await load(); RENDER[TAB]();
   } catch (e) { toast(e.message); }
@@ -414,6 +421,7 @@ async function filteredCards() {
   return sortCards(list);
 }
 async function renderList() {
+  VIEW_DETAIL = null;
   const cats = scopedCats();
   const base = scopedCards();
   const drafts = base.filter(c => c.status === 'draft').length;
@@ -480,9 +488,69 @@ function bindRows() {
   }));
   document.querySelectorAll('[data-confirm]').forEach(b => b.addEventListener('click', async e => {
     e.stopPropagation();
-    await api('POST', '/api/confirm', { id: b.dataset.confirm });
-    await load(); toast('已确认入库，开始进入复习'); refreshList();
+    await confirmFlow(b.dataset.confirm);
   }));
+}
+
+// ---- 确认入库：先让用户选文件夹，再自动跳到下一张草稿 ----
+const draftQueue = () => scopedCards().filter(c => c.status === 'draft')
+  .sort((a, b) => (a.created || '').localeCompare(b.created || '') || a.id.localeCompare(b.id));
+
+async function confirmFlow(id) {
+  const c = byId(id);
+  if (!c) return;
+  const picked = await askFolder(c);     // 每次入库都由用户确认归入哪个文件夹
+  if (picked === null) return;           // 用户取消，不改变草稿状态
+  try {
+    await api('POST', '/api/confirm', { id, folder: picked });
+  } catch (e) { return toast(e.message); }
+  await load();
+  const next = draftQueue()[0];
+  toast(next ? `已入库，继续下一张（待确认还剩 ${draftQueue().length} 张）` : '已入库，待确认草稿已全部处理');
+  if (next) renderDetail(next.id); else renderList();
+}
+
+// 草稿入库前指定文件夹：只列已有文件夹，需要新建时由用户显式创建
+function askFolder(c) {
+  return new Promise(resolve => {
+    const cur = folderOf(c);
+    const paths = FOLDERS.map(f => f.path);
+    const opts = `<option value="" ${cur === UNFILED ? 'selected' : ''}>请选择文件夹…</option>`
+      + paths.map(p => `<option value="${esc(p)}" ${p === cur ? 'selected' : ''}>${esc(p)}</option>`).join('')
+      + `<option value="${UNFILED}" ${cur === UNFILED ? 'selected' : ''}>${UNFILED}（暂不归类）</option>`;
+    $('#modalbox').className = 'box narrow';
+    $('#modalbox').innerHTML = `<h3 style="margin:0 0 6px">这张卡归到哪个文件夹？</h3>
+      <div class="hint" style="margin:0 0 4px">《${esc(c.title)}》</div>
+      <label>文件夹（只能选已有文件夹）</label>
+      <select id="cf-folder">${opts}</select>
+      <div class="hint"><button type="button" class="btn ghost sm" id="cf-new">＋ 新建文件夹</button> 新建后自动选中；也可以先在左侧文件夹栏建好</div>
+      <div class="acts"><button class="btn ghost" id="cf-cancel">取消</button><button class="btn ok" id="cf-ok">确认入库</button></div>`;
+    $('#modal').style.display = 'flex';
+    let settled = false;
+    const finish = v => { if (settled) return; settled = true; $('#modal').removeEventListener('click', onBack); closeModal(); resolve(v); };
+    const onBack = e => { if (e.target.id === 'modal') finish(null); };
+    $('#modal').addEventListener('click', onBack);
+    $('#cf-cancel').addEventListener('click', () => finish(null));
+    $('#cf-ok').addEventListener('click', () => {
+      const v = $('#cf-folder').value;
+      if (!v) return toast('先选一个文件夹；暂时不归类就选「未归类」');
+      finish(v);
+    });
+    $('#cf-folder').addEventListener('keydown', e => { if (e.key === 'Enter') $('#cf-ok').click(); });
+    $('#cf-folder').focus();
+    $('#cf-new').addEventListener('click', async () => {
+      const p = prompt('新文件夹路径（用 / 分隔多级，如 计算机网络/传输层）');
+      if (!p || !p.trim()) return;
+      try {
+        const r = await api('POST', '/api/folder/create', { path: p.trim() });
+        await load();
+        const sel = $('#cf-folder');
+        const o = document.createElement('option');
+        o.value = r.path; o.textContent = r.path; sel.appendChild(o); sel.value = r.path;
+        toast('已创建文件夹 ' + r.path);
+      } catch (e) { toast(e.message); }
+    });
+  });
 }
 async function bulkDelete() {
   const ids = [...SELECTED];
@@ -497,33 +565,36 @@ async function bulkDelete() {
 
 // ---- 移动 ----
 function openMove(ids) {
-  const paths = FOLDERS.map(f=>f.path);
-  const cur = ids.length===1 ? folderOf(byId(ids[0])||{}) : (FOLDER||'默认');
+  const cur = ids.length === 1 ? folderOf(byId(ids[0]) || {}) : (FOLDER || UNFILED);
+  const paths = [...new Set([...FOLDERS.map(f => f.path), cur, UNFILED])];
   $('#modalbox').className = 'box narrow';
   $('#modalbox').innerHTML = `<h3 style="margin:0 0 6px">移动 ${ids.length} 张卡片到文件夹</h3>
-    <label>目标文件夹（输入关键字自动匹配现有文件夹全名，也可输入新路径创建多级）</label>
-    <input id="mv-folder" value="${esc(cur)}" placeholder="如 华为安全认证/单包攻击" autocomplete="off">
-    <div class="mv-sugs" id="mv-sugs"></div>
+    <label>目标文件夹（只能选已有文件夹）</label>
+    <select id="mv-folder">${paths.map(p => `<option value="${esc(p)}" ${p === cur ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>
+    <div class="hint"><button type="button" class="btn ghost sm" id="mv-new">＋ 新建文件夹</button> 新建后自动选中</div>
     <div class="acts"><button class="btn ghost" id="mv-cancel">取消</button><button class="btn teal" id="mv-ok">移动</button></div>`;
-  $('#modal').style.display='flex';
-  const inp=$('#mv-folder'), sugs=$('#mv-sugs');
-  const draw=q=>{ const list=paths.filter(p=>!q||p.toLowerCase().includes(q.toLowerCase()));
-    sugs.innerHTML=list.length?list.map(p=>`<div class="mv-sug" data-p="${esc(p)}">${esc(p)}</div>`).join(''):'<div class="mv-none">无匹配现有文件夹，点「移动」将创建该新路径</div>';
-    sugs.style.display='block';
-    sugs.querySelectorAll('.mv-sug').forEach(el=>el.addEventListener('mousedown',e=>{e.preventDefault();inp.value=el.dataset.p;sugs.style.display='none';})); };
-  inp.addEventListener('focus',()=>{inp.select();draw('');});
-  inp.addEventListener('input',()=>draw(inp.value.trim()));
-  inp.addEventListener('blur',()=>setTimeout(()=>{sugs.style.display='none';},150));
-  inp.focus();
+  $('#modal').style.display = 'flex';
   $('#mv-cancel').addEventListener('click', closeModal);
+  $('#mv-new').addEventListener('click', async () => {
+    const p = prompt('新文件夹路径（用 / 分隔多级，如 计算机网络/传输层）');
+    if (!p || !p.trim()) return;
+    try {
+      const r = await api('POST', '/api/folder/create', { path: p.trim() });
+      await load();
+      const sel = $('#mv-folder');
+      const o = document.createElement('option');
+      o.value = r.path; o.textContent = r.path; sel.appendChild(o); sel.value = r.path;
+      toast('已创建文件夹 ' + r.path);
+    } catch (e) { toast(e.message); }
+  });
   $('#mv-ok').addEventListener('click', async () => {
-    const folder = $('#mv-folder').value.trim();
+    const folder = $('#mv-folder').value;
     if (!folder) return toast('目标文件夹不能为空');
     try {
       const r = await api('POST', '/api/move', { ids, folder });
       closeModal(); SELECTED.clear(); await load();
       const groups = {};
-      for (const p of r.prev) (groups[p.folder] = groups[p.folder]||[]).push(p.id);
+      for (const p of r.prev) (groups[p.folder] = groups[p.folder] || []).push(p.id);
       toast(`已移动 ${r.moved} 张到「${r.folder}」`, '撤销', async () => {
         for (const [f, gids] of Object.entries(groups)) { try { await api('POST', '/api/move', { ids: gids, folder: f }); } catch {} }
         await load(); RENDER[TAB](); toast('已移回原文件夹');
@@ -571,6 +642,7 @@ function curveSVG(review) {
 function renderDetail(id) {
   const c = byId(id);
   if (!c) return renderList();
+  VIEW_DETAIL = id;
   const draft = c.status === 'draft';
   const links = (c.links||[]).map(l => {
     const o = byId(l); const note = (c.linkNotes||{})[l] || '相关'; const title = o ? o.title : l;
@@ -619,10 +691,7 @@ function renderDetail(id) {
   $('#move').addEventListener('click', () => openMove([id]));
   $('#edit').addEventListener('click', () => openForm(c));
   const cf = $('#confirm');
-  if (cf) cf.addEventListener('click', async () => {
-    await api('POST', '/api/confirm', { id });
-    await load(); toast('已确认入库，开始进入复习'); renderDetail(id);
-  });
+  if (cf) cf.addEventListener('click', () => confirmFlow(id));
   $('#del').addEventListener('click', async () => {
     if (!confirm(`删除卡片《${c.title}》？其关联会被一并清理，可在提示里撤销。`)) return;
     const r = await api('DELETE', '/api/card?id=' + encodeURIComponent(id));
@@ -651,14 +720,15 @@ function openForm(c, presetFolder) {
   const v = k => esc(c ? (c[k] ?? '') : '');
   const arr = k => esc(c ? (c[k] || []).join(', ') : '');
   const cats = catList();
-  const paths = FOLDERS.map(f=>f.path);
-  const curFolder = c ? folderOf(c) : (presetFolder || FOLDER || '默认');
+  const paths = FOLDERS.map(f => f.path);
+  const curFolder = c ? folderOf(c) : (presetFolder || FOLDER || UNFILED);
+  const folderOpts = [...new Set([...paths, curFolder, UNFILED])];
   $('#modalbox').className = 'box';
   $('#modalbox').innerHTML = `<h3 style="margin:0 0 6px">${c ? '编辑卡片' : '新建卡片'}</h3>
-    <label>标题 *</label><input id="f-title" value="${v('title')}">
-    <label>文件夹（多级路径用 / 分隔，可输入新路径）</label>
-    <input id="f-folder" list="folderlist" value="${esc(curFolder)}" placeholder="如 计算机网络/数据链路层/STP">
-    <datalist id="folderlist">${paths.map(x=>`<option value="${esc(x)}">`).join('')}</datalist>
+    <label>标题 *</label><input id="f-title" value="${v('title')}" placeholder="如 Type3 与 Type5 LSA 的传播范围">
+    <div class="hint">标题要具体到这个知识点（对象 + 属性/对比），不要写「XX 介绍」「关于 XX 的问题」。</div>
+    <label>文件夹（只能选已有文件夹；新文件夹请先在左侧 ＋ 新建）</label>
+    <select id="f-folder">${folderOpts.map(p => `<option value="${esc(p)}" ${p === curFolder ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>
     <label>大类（图谱按此上色，可输入新大类）</label>
     <input id="f-category" list="catlist" value="${v('category')}" placeholder="如 网络安全 / 园区网络 / 操作系统">
     <datalist id="catlist">${cats.map(x=>`<option value="${esc(x)}">`).join('')}</datalist>
@@ -667,11 +737,13 @@ function openForm(c, presetFolder) {
     <label>当时为什么问（一句话，含场景）</label><input id="f-motivation" value="${v('motivation')}">
     <label>来源</label><input id="f-source" value="${v('source')}">
     <label>问题（原样记录当时的问句）</label><textarea id="f-question" rows="2">${v('question')}</textarea>
-    <label>答案（纯文本要点，≤6 行，不用 ** 等记号）</label><textarea id="f-answer" rows="6">${v('answer')}</textarea>
+    <label>答案（只写围绕这个问题的部分，≤4 行，纯文本）</label><textarea id="f-answer" rows="6">${v('answer')}</textarea>
     <div class="acts"><button class="btn ghost" id="cancel">取消</button><button class="btn" id="save">保存</button></div>`;
   $('#modal').style.display = 'flex';
   $('#cancel').addEventListener('click', closeModal);
   $('#save').addEventListener('click', async () => {
+    const ansLines = $('#f-answer').value.split(/\r?\n/).filter(x => x.trim()).length;
+    if (ansLines > 4 && !confirm(`答案有 ${ansLines} 行。建议只保留围绕这个问题的部分（最多 4 行），仍然保存吗？`)) return;
     const payload = {
       id: c ? c.id : undefined,
       title: $('#f-title').value, folder: $('#f-folder').value, category: $('#f-category').value,
@@ -691,6 +763,7 @@ $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeM
 
 // ---- 复习 ----
 async function renderReview() {
+  VIEW_DETAIL = null;
   if (quiz) return renderQuiz();
   const d = await api('GET', '/api/due');
   const cards = d.cards.filter(c => isUnder(folderOf(c), FOLDER));
@@ -708,6 +781,7 @@ function nextDueText() {
   return fut.length ? '下次到期：' + esc(fut[0]) : '库里还没有已入库的卡片。';
 }
 function renderQuiz() {
+  VIEW_DETAIL = null;
   const { cards, i, tally, revealed } = quiz;
   if (i >= cards.length) {
     $('#main').innerHTML = `<div class="inner"><div class="empty" style="font-size:16px">复习完成：${cards.length} 张<br>
@@ -744,6 +818,7 @@ function renderQuiz() {
 
 // ---- 图谱 / 统计 ----
 function renderGraph() {
+  VIEW_DETAIL = null;
   const src = '/graph' + (FOLDER ? '?folder=' + encodeURIComponent(FOLDER) : '');
   $('#main').innerHTML = `<div class="inner">${crumbHTML()}<iframe src="${src}" title="知识图谱"></iframe></div>`;
   bindCrumb();
@@ -769,6 +844,7 @@ function localStats() {
   };
 }
 async function renderStats() {
+  VIEW_DETAIL = null;
   const s = localStats();
   const cmax = Math.max(1, ...s.categories.map(t => t[1]));
   const tmax = Math.max(1, ...s.topTags.map(t => t[1]));
@@ -796,7 +872,44 @@ document.querySelectorAll('nav button').forEach(b => b.addEventListener('click',
   TAB = b.dataset.tab; quiz = null; SELECTED.clear();
   await load(); RENDER[TAB]();
 }));
-load().then(renderList);
+// ---- 外部改动自动同步（对话侧新建/修改卡片后无需手动刷新）----
+let PENDING = false;
+function applyExternalChange() {
+  if (TAB === 'cards') {
+    if (VIEW_DETAIL && byId(VIEW_DETAIL)) renderDetail(VIEW_DETAIL);
+    else { const sc = $('#main').scrollTop; renderList().then(() => { $('#main').scrollTop = sc; }); }
+  } else if (TAB === 'stats') renderStats();
+  else if (TAB === 'review' && !quiz) renderReview();
+}
+async function poll() {
+  if (document.hidden) return;
+  if ($('#modal').style.display === 'flex') return;   // 弹窗打开时不打断
+  try {
+    const v = await api('GET', '/api/version');
+    if (v.version === VER && !PENDING) return;
+    VER = v.version;
+    await load();                                      // 同步数据与草稿角标
+    const ae = document.activeElement;
+    if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) { PENDING = true; return; }
+    PENDING = false;
+    applyExternalChange();
+  } catch {}
+}
+document.addEventListener('focusout', () => {
+  if (!PENDING) return;
+  const ae = document.activeElement;
+  if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
+  PENDING = false; applyExternalChange();
+}, true);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+
+(async () => {
+  await load(); await renderList();
+  try { VER = (await api('GET', '/api/version')).version; } catch {}
+  setInterval(poll, 2500);
+})();
+
+// ---- 会话自启动开关（Qoder 版由 SessionStart hook 读取 config.json 的 autoStart）----
 api('GET', '/api/config').then(c => { $('#autostart').checked = c.autoStart; });
 $('#autostart').addEventListener('change', async e => {
   await api('POST', '/api/config', { autoStart: e.target.checked });
